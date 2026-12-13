@@ -35,7 +35,7 @@ Rules that shape the design:
 - The rest of the capture logic was verified with throw-away jsdom harnesses that are not in the repo.
 
 
-**The format's description is in its own repository.** `FORMAT.md` and `MANIFEST-SIGNING.md` live in `wsnp-format` (`~/Dev/AI/projetos/github/wsnp-format`, https://github.com/asantos43/wsnp-format), shared with the viewer (`wsnp-viewer`); PageKeep keeps no copy. A format change is made there first, then PageKeep follows. Comments and docs here cite it as `FORMAT.md section N`. In the other direction, `tests/wsnp-check.mjs`, `wsnp-crypt.mjs`, `wsnp.mjs` and `lib/zip.js` are the reference tools of which the viewer keeps copies: after changing one, say so in the pull request so the viewer's copies are refreshed. (`docs/VIEWER-GUIDELINES.md` is an older, separate document.)
+**The format's description is in its own repository.** `FORMAT.md` and `MANIFEST-SIGNING.md` live in `wsnp-format` (`~/Dev/AI/projetos/github/wsnp-format`, https://github.com/asantos43/wsnp-format; `FORMAT.md` now points to the Internet-Draft `draft-santos-wsnp-format-00`, whose sections 1 to 12 keep their numbers), shared with the viewer (`wsnp-viewer`); PageKeep keeps no copy. A format change is made there first, then PageKeep follows. Comments and docs here cite it as `FORMAT.md section N`. In the other direction, `tests/wsnp-check.mjs`, `wsnp-crypt.mjs`, `wsnp.mjs` and `lib/zip.js` are the reference tools of which the viewer keeps copies: after changing one, say so in the pull request so the viewer's copies are refreshed. (`docs/VIEWER-GUIDELINES.md` is an older, separate document.)
 
 When behaviour changes, update `page-snapshot-extension/README.md` and add a line under `## [Unreleased]` in `CHANGELOG.md`.
 
