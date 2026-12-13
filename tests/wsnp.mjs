@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { buildZip } from '../page-snapshot-extension/lib/zip.js';
 import { fingerprintOf as extensionFingerprint, makeSigner, shortFingerprint as extensionShort, signatureJson } from '../page-snapshot-extension/lib/signing.js';
 import { checkSignature, checkWsnp, fingerprintOf, shortFingerprint, WSNP_TYPE, WSNPX_TYPE } from './wsnp-check.mjs';
-import { decryptWsnp, encryptWsnp, MIN_ITERATIONS } from './wsnp-crypt.mjs';
+import { decryptWsnp, encryptWsnp, MAX_ITERATIONS, MIN_ITERATIONS } from './wsnp-crypt.mjs';
 
 const enc = (s) => new TextEncoder().encode(s);
 const sha256 = async (bytes) => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
@@ -112,6 +112,24 @@ await refuses('CSS loading from the network', await sample((x) => { x.files[1].d
   check(links.ok, 'accepts links to the web (they load nothing by themselves)', links.errors.join('; '));
 }
 
+// The sizes a ZIP declares, changed in its central directory: { entry name: size }.
+function declaring(bytes, sizes) {
+  const out = Buffer.from(bytes.slice());
+  const end = out.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  let at = out.readUInt32LE(end + 16);
+  for (let n = out.readUInt16LE(end + 10); n > 0; n--) {
+    const nameLength = out.readUInt16LE(at + 28);
+    const name = out.toString('utf8', at + 46, at + 46 + nameLength);
+    if (Object.hasOwn(sizes, name)) out.writeUInt32LE(sizes[name], at + 24);
+    at += 46 + nameLength + out.readUInt16LE(at + 30) + out.readUInt16LE(at + 32);
+  }
+  return new Uint8Array(out);
+}
+await refuses('entries that add up to 4 GiB or more', declaring(good, { 'index.html': 0xfffffff0, 'assets/styles/site-1.css': 0xfffffff0 }), /too large/);
+await refuses('a manifest over 64 MiB', declaring(good, { 'manifest.json': 64 * 2 ** 20 + 1 }), /too large/);
+await refuses('an entry longer than the ZIP declares', declaring(good, { 'index.html': 10 }), /more bytes than/);
+await refuses('a manifest longer than the ZIP declares', declaring(good, { 'manifest.json': 0 }), /more bytes than/);
+
 // ---------------------------------------------------------------- password protection
 const password = 'correct horse battery';
 const t0 = Date.now();
@@ -166,6 +184,12 @@ await rejects('a dropped chunk is refused', decryptWsnp(await tamper(chunked, (p
 await rejects('a file cut short at a chunk boundary is refused', decryptWsnp(await tamper(chunked, (p) => p.subarray(0, 2 * C), (i) => ({ ...i, payload_bytes: 2048 })), password), /damaged/);
 await rejects('a file cut short inside a chunk is refused', decryptWsnp(await tamper(chunked, (p) => p.subarray(0, p.length - 7)), password), /damaged|shorter/);
 await rejects('too few PBKDF2 rounds are refused', decryptWsnp(await tamper(chunked, (p) => p, (i) => ({ ...i, kdf: { ...i.kdf, iterations: 1000 } })), password), /iterations/);
+await rejects('too many PBKDF2 rounds are refused', decryptWsnp(await tamper(chunked, (p) => p, (i) => ({ ...i, kdf: { ...i.kdf, iterations: MAX_ITERATIONS + 1 } })), password), /iterations/);
+{
+  const huge = await tamper(chunked, (p) => p, (i) => ({ ...i, payload_bytes: 2 ** 40 }));
+  await rejects('a "payload_bytes" the content cannot hold is refused before any memory is taken for it', decryptWsnp(huge, password), /payload_bytes/);
+  await refuses('a "payload_bytes" the content cannot hold, without the password', huge, /payload_bytes/);
+}
 
 // ---------------------------------------------------------------- signing the manifest (FORMAT.md section 12)
 // The known answer: the Ed25519 key of the seed 00 01 … 1f signs these manifest bytes and must give exactly the

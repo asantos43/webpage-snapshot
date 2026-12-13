@@ -11,11 +11,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { decryptWsnp, checkEncryptionInfo } from './wsnp-crypt.mjs';
+import { decryptWsnp, checkEncryptionInfo, payloadSize } from './wsnp-crypt.mjs';
 
 export const WSNP_TYPE = 'application/vnd.wsnp+zip';
 export const WSNPX_TYPE = 'application/vnd.wsnp.x+zip';
 const ASSET_FOLDERS = ['images', 'styles', 'fonts', 'media', 'files'];
+// Section 2: what a reader accepts, in the sizes the ZIP declares.
+export const MAX_TOTAL_SIZE = 2 ** 32 - 1; // all the entries, uncompressed
+export const MAX_MANIFEST_SIZE = 64 * 2 ** 20;
 
 /** The entries of a ZIP, from its central directory: { name, method, size, compressedSize, crc, offset, extraLength, read() }. */
 export function readZip(bytes) {
@@ -49,9 +52,15 @@ export function readZip(bytes) {
       name, flags, method, size, compressedSize, crc, offset, extraLength,
       read() {
         const body = buf.subarray(start, start + compressedSize);
-        if (method === 0) return new Uint8Array(body);
-        if (method === 8) return new Uint8Array(zlib.inflateRawSync(body));
-        throw new Error(`${name}: unsupported compression method ${method}`);
+        if (method !== 0 && method !== 8) throw new Error(`${name}: unsupported compression method ${method}`);
+        // Never more than the central directory declares (section 2): inflating stops there.
+        const tooMuch = () => new Error(`${name}: holds more bytes than the ZIP declares`);
+        let data = body;
+        if (method === 8) {
+          try { data = zlib.inflateRawSync(body, { maxOutputLength: size + 1 }); } catch (err) { throw err.code === 'ERR_BUFFER_TOO_LARGE' ? tooMuch() : new Error(`${name}: ${err.message}`); }
+        }
+        if (data.length > size) throw tooMuch();
+        return new Uint8Array(data);
       },
     });
   }
@@ -135,9 +144,19 @@ const cssOnline = (css) => [...css.matchAll(/url\(\s*["']?(?:https?:)?\/\/[^)]*\
 /**
  * Checks a WSNP file. `bytes`: the whole file. Returns { ok, protected, errors, manifest, entries }.
  */
-export async function checkWsnp(bytes, { password } = {}) {
-  const errors = [];
-  const result = { ok: false, protected: false, errors, manifest: null, entries: [], signature: null };
+export async function checkWsnp(bytes, options = {}) {
+  const result = { ok: false, protected: false, errors: [], manifest: null, entries: [], signature: null };
+  try {
+    return await inspect(bytes, options, result);
+  } catch (err) { // an entry that cannot be read, or a value of a type nothing expected
+    result.errors.push(err.message);
+    result.ok = false;
+    return result;
+  }
+}
+
+async function inspect(bytes, { password }, result) {
+  const { errors } = result;
   const fail = (message) => { errors.push(message); return result; };
   bytes = new Uint8Array(bytes);
 
@@ -151,6 +170,8 @@ export async function checkWsnp(bytes, { password } = {}) {
   try { entries = readZip(bytes); } catch (err) { return fail(err.message); }
   result.entries = entries;
   if (entries[0]?.name !== 'mimetype') return fail('the first entry is not "mimetype"');
+  if (entries.reduce((n, e) => n + e.size, 0) > MAX_TOTAL_SIZE) return fail('too large: the entries add up to more than 4 294 967 295 bytes uncompressed');
+  if (entries.some((e) => e.name === 'manifest.json' && e.size > MAX_MANIFEST_SIZE)) return fail('too large: manifest.json is over 64 MiB');
   if (errors.length) return result;
   const mediaType = text(entries[0].read());
   if (mediaType === WSNPX_TYPE) return fail('this is a .wsnpx file (a snapshot with an application of its own), which this reader does not open');
@@ -167,6 +188,7 @@ export async function checkWsnp(bytes, { password } = {}) {
     let info;
     try { info = JSON.parse(text(byName.get('encryption.json').read())); } catch { return fail('encryption.json is not valid JSON'); }
     errors.push(...checkEncryptionInfo(info));
+    if (!errors.length && byName.get('_wsnp/encrypted').size !== payloadSize(info)) errors.push('encryption.json: "payload_bytes" does not match the size of the protected content');
     if (errors.length || password === undefined) {
       result.ok = !errors.length;
       return result;
@@ -269,7 +291,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (result.ok) {
     const m = result.manifest;
     const sig = result.signature;
-    const signed = sig?.state === 'valid' ? `, signed by ${sig.fingerprintShort} (${sig.algorithm})` : sig?.state === 'unsigned' ? ', not signed' : '';
+    const signed = sig?.state === 'valid' ? `, signed by ${sig.fingerprintShort} (${sig.algorithm})` : sig?.state === 'unsigned' ? ', not signed (nothing protects its information)' : '';
     console.log(result.protected && !m ? `OK (password-protected; give --password=… to check its content): ${file}` : `OK ${file}: "${m.title}" from ${m.source.url}, ${m.files.length} files${result.protected ? ', password-protected' : ''}${signed}`);
   } else {
     console.log(`INVALID ${file} (${result.errors.length} problem${result.errors.length === 1 ? '' : 's'})`);

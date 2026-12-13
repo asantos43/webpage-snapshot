@@ -11,6 +11,7 @@ import { readZip, WSNP_TYPE } from './wsnp-check.mjs';
 
 export const ITERATIONS = 600_000; // PBKDF2-SHA-256, the OWASP figure in 2026
 export const MIN_ITERATIONS = 100_000; // readers refuse fewer: a file made to be easy to crack
+export const MAX_ITERATIONS = 10_000_000; // readers refuse more: a file made to keep the reader busy for ever
 export const CHUNK_SIZE = 1 << 20;
 const TAG = 16; // AES-GCM tag bytes after each chunk
 const PAYLOAD = '_wsnp/encrypted';
@@ -35,13 +36,16 @@ function chunkParams(prefix, index, last) {
   return { name: 'AES-GCM', iv, additionalData, tagLength: TAG * 8 };
 }
 
+/** The size `_wsnp/encrypted` must have: the open content and one tag per chunk. */
+export const payloadSize = (info) => info.payload_bytes + Math.max(1, Math.ceil(info.payload_bytes / info.cipher.chunk_size)) * TAG;
+
 /** The problems of an encryption.json, as messages (empty when it is fine). */
 export function checkEncryptionInfo(info) {
   const errors = [];
   const need = (ok, message) => { if (!ok) errors.push(`encryption.json: ${message}`); };
   need(/^1\.\d+$/.test(info?.encryption_version || ''), '"encryption_version" must be 1.x');
   need(info?.kdf?.name === 'PBKDF2' && info.kdf.hash === 'SHA-256', 'the key must come from PBKDF2 with SHA-256');
-  need(Number.isInteger(info?.kdf?.iterations) && info.kdf.iterations >= MIN_ITERATIONS, `"kdf.iterations" must be at least ${MIN_ITERATIONS}`);
+  need(Number.isInteger(info?.kdf?.iterations) && info.kdf.iterations >= MIN_ITERATIONS && info.kdf.iterations <= MAX_ITERATIONS, `"kdf.iterations" must be from ${MIN_ITERATIONS} to ${MAX_ITERATIONS}`);
   need(typeof info?.kdf?.salt === 'string' && unb64(info.kdf.salt).length === 16, '"kdf.salt" must be 16 bytes in base64');
   need(info?.cipher?.name === 'AES-256-GCM', 'the cipher must be AES-256-GCM');
   need(Number.isInteger(info?.cipher?.chunk_size) && info.cipher.chunk_size >= 1024 && info.cipher.chunk_size <= 16 << 20, '"cipher.chunk_size" must be between 1 KiB and 16 MiB');
@@ -53,6 +57,7 @@ export function checkEncryptionInfo(info) {
 
 /** Protects an open .wsnp with `password`. Options only for tests: iterations, chunkSize. */
 export async function encryptWsnp(plain, password, { iterations = ITERATIONS, chunkSize = CHUNK_SIZE } = {}) {
+  if (iterations > MAX_ITERATIONS) throw new Error(`no more than ${MAX_ITERATIONS} PBKDF2 iterations`);
   plain = new Uint8Array(plain);
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const prefix = crypto.getRandomValues(new Uint8Array(8));
@@ -88,9 +93,12 @@ export async function decryptWsnp(bytes, password) {
   const info = JSON.parse(new TextDecoder().decode(find('encryption.json').read()));
   const problems = checkEncryptionInfo(info);
   if (problems.length) throw new Error(problems[0]);
+  // Before any memory is taken for "payload_bytes": the content must be the size that says.
+  if (find(PAYLOAD).size !== payloadSize(info)) throw new Error('the protected content is damaged: its size does not match "payload_bytes"');
   const payload = find(PAYLOAD).read();
+  if (payload.length !== payloadSize(info)) throw new Error('the protected content is damaged: it is shorter than the ZIP declares');
   const size = info.cipher.chunk_size + TAG;
-  const count = Math.max(1, Math.ceil(payload.length / size));
+  const count = Math.max(1, Math.ceil(info.payload_bytes / info.cipher.chunk_size));
   const prefix = unb64(info.cipher.nonce_prefix);
   const key = await deriveKey(password, unb64(info.kdf.salt), info.kdf.iterations, 'decrypt');
   const plain = new Uint8Array(info.payload_bytes);
@@ -103,10 +111,8 @@ export async function decryptWsnp(bytes, password) {
       // The first chunk failing is almost always the password; a later one, damage.
       throw new Error(i === 0 ? 'wrong password (or the file is damaged)' : `the protected content is damaged (part ${i + 1} of ${count})`);
     }
-    if (at + chunk.length > plain.length) throw new Error('the protected content is longer than "payload_bytes"');
     plain.set(chunk, at);
     at += chunk.length;
   }
-  if (at !== plain.length) throw new Error('the protected content is shorter than "payload_bytes"');
   return plain;
 }

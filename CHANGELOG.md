@@ -6,6 +6,11 @@ publishes it as the release's notes.
 
 ## [Unreleased]
 
+- The `.wsnp` reference tools follow the limits of the format's Internet-Draft
+  (`draft-santos-wsnp-format-00`): no more than 4 GiB uncompressed in all or 64 MiB of manifest, no
+  entry longer than the ZIP declares, no more than 10 000 000 PBKDF2 iterations, and the size of
+  protected content checked before it is opened. The extension already writes files within them.
+
 ## [1.8.2] - 2026-10-08
 
 - Image readers that turn their pages in place (one address for every page, a list "Page 1…N",
