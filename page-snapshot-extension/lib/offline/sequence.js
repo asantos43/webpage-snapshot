@@ -3,8 +3,12 @@
 // page, null for a page that could not be saved, and `start`, the page the copy opens on). The
 // main picture is marked data-snap-sequence, the links to page n data-snap-seq-page="n" (Next and
 // Previous also data-snap-seq-step="1" / "-1": a step from wherever the reader is), and the
-// counter's number data-snap-seq-current. Those links, a click on the picture when it links on,
-// and the arrow keys step through the pictures; the counter follows. The reader's bars
+// counter's number data-snap-seq-current. Those links, the arrow keys and, when it turned the page
+// on the site, a click on the picture step through the pictures; the counter follows. The Right
+// arrow goes to the next page and the Left to the previous one, the other way round in a reader
+// that reads right to left (`direction`: "rtl"; "ltr" when absent). Where the site's picture
+// splits (`pictureSides`: true), a click on its right half goes to the next page and on its left
+// half to the previous one (mirrored right to left). The reader's bars
 // (data-snap-seq-bar="<i>") are swapped for the ones the site drew on each page (`bars`: "First"
 // and "Previous" appear from page 2, for instance), and the counter's button
 // (data-snap-seq-jump) opens the site's "Jump to page" window that the capture recorded (`jump`),
@@ -53,13 +57,26 @@ export function sequence() {
     if (picture.getBoundingClientRect().top < 0) picture.scrollIntoView({ block: 'start' });
   };
 
+  // A click on a picture that splits: the side clicked says which way (none before the first page
+  // or after the last). From the keyboard there is no side: it goes on.
+  const turnByClick = (event) => {
+    let step = 1;
+    if (event.detail) {
+      const box = picture.getBoundingClientRect();
+      const right = event.clientX >= box.left + box.width / 2;
+      step = right === (data.direction === 'rtl') ? -1 : 1;
+    }
+    if (at + step >= 0 && at + step < count) show(at + step);
+  };
+
   document.addEventListener('click', (event) => {
     const link = event.target.closest('[data-snap-seq-page]');
     if (!link) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const step = link.getAttribute('data-snap-seq-step');
-    show(step ? at + Number(step) : Number(link.getAttribute('data-snap-seq-page')) - 1);
+    if (data.pictureSides && link.contains(picture)) turnByClick(event); // the link around the picture
+    else show(step ? at + Number(step) : Number(link.getAttribute('data-snap-seq-page')) - 1);
   }, true);
 
   // "Jump to page": the site's window as recorded, or a plain one. Its field starts on the page
@@ -147,11 +164,13 @@ export function sequence() {
     });
   }, true);
 
-  // A click on the picture turns the page when it did on the site (`pictureStep`, +1 or -1).
-  if (data.pictureStep) {
+  // The same without a link: the capture saw a click on the picture turn the page (`pictureStep`),
+  // or found that it splits.
+  if (data.pictureStep || data.pictureSides) {
     picture.addEventListener('click', (event) => {
       if (event.target.closest('[data-snap-seq-page]')) return; // a link around it does it already
-      show(at + data.pictureStep);
+      if (data.pictureSides) turnByClick(event);
+      else show(at + data.pictureStep);
     });
   }
 
@@ -160,7 +179,8 @@ export function sequence() {
     if (event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault();
-      show(at + (event.key === 'ArrowRight' ? 1 : -1));
+      const onward = data.direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+      show(at + (event.key === onward ? 1 : -1));
     }
   });
 }

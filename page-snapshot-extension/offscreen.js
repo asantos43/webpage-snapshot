@@ -914,6 +914,14 @@ function markReaderLink(a, target, from) {
   a.removeAttribute('target');
 }
 
+// The members "direction" and "pictureSides" of <script id="snap-sequence">, each written only
+// when it says something: a reader that reads right to left ("ltr" is the default), and one whose
+// picture splits, one half going on and the other back. Other captures come out as before.
+const readingOrder = ({ direction, pictureSides }) => ({
+  ...(direction === 'rtl' ? { direction: 'rtl' } : {}),
+  ...(pictureSides ? { pictureSides: true } : {}),
+});
+
 // A reader that turns its pages in place (inpage.js detectSteppedReader): the capture already
 // noted every page's picture address; they are saved, and the copy steps through them.
 async function readSteppedReader(doc, page) {
@@ -935,7 +943,7 @@ async function readSteppedReader(doc, page) {
   const store = doc.createElement('script');
   store.setAttribute('type', 'application/json');
   store.id = 'snap-sequence';
-  store.textContent = JSON.stringify({ pictures, start: current - 1, bars: null, jump: null, states, pictureStep, modes }).replace(/</g, '\\u003c');
+  store.textContent = JSON.stringify({ pictures, start: current - 1, bars: null, jump: null, states, pictureStep, modes, ...readingOrder(page.sequence) }).replace(/</g, '\\u003c');
   doc.body.append(store);
 }
 
@@ -1030,7 +1038,7 @@ async function readSequence(doc, page, base) {
   const store = doc.createElement('script');
   store.setAttribute('type', 'application/json');
   store.id = 'snap-sequence';
-  store.textContent = JSON.stringify({ pictures, start: current - 1, bars: barSpecs.length ? bars : null, jump: jumpWindow }).replace(/</g, '\\u003c');
+  store.textContent = JSON.stringify({ pictures, start: current - 1, bars: barSpecs.length ? bars : null, jump: jumpWindow, ...readingOrder(page.sequence) }).replace(/</g, '\\u003c');
   doc.body.append(store);
 }
 

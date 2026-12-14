@@ -6,6 +6,22 @@ publishes it as the release's notes.
 
 ## [Unreleased]
 
+- Image readers that read right to left (as manga readers often do) work that way in the copy: the
+  Left arrow key goes to the next page and the Right one to the previous. The capture tells them
+  by what is on screen, without pressing the site's keys: Next standing to the left of Previous,
+  or, on a first or last page, the way the arrow drawn on the button points. When that is unclear
+  the reader is taken to read left to right, as before; a site in Arabic or Hebrew is read by
+  where its buttons are, not by its language. A `.wsnp` or `.zip` of such a reader records
+  `"direction": "rtl"`.
+- In the saved copy of an image reader whose picture has two halves on the site (one goes on, the
+  other back), a click does the same: the right half goes to the next page and the left half to the
+  previous one (the other way round in a reader that reads right to left), and nothing happens
+  before the first page or after the last. From the keyboard, the picture's link still goes to the
+  next page. Readers where any click goes on are saved and behave as before. To tell them apart, the
+  capture clicks each half once: in a reader that turns its pages in place, on the page itself
+  (which is then put back); in the others, on a page of the reader loaded in a hidden frame, so the
+  tab is never touched. A `.wsnp` or `.zip` of such a reader records `"pictureSides": true`. This
+  applies to captures made from now on, since the script is part of the file.
 - The `.wsnp` reference tools follow the limits of the format's Internet-Draft
   (`draft-santos-wsnp-format-00`): no more than 4 GiB uncompressed in all or 64 MiB of manifest, no
   entry longer than the ZIP declares, no more than 10 000 000 PBKDF2 iterations, and the size of
