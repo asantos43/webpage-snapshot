@@ -1,6 +1,6 @@
 # PageKeep — Privacy policy
 
-*Last updated: 2026-09-30 (signing key for .wsnp files). Published at https://gist.github.com/asantos43/a0566af48d0894dc44b72bee43b22da8. Português abaixo.*
+*Last updated: 2026-12-14 (image readers: a page tried in a hidden frame). Published at https://gist.github.com/asantos43/a0566af48d0894dc44b72bee43b22da8. Português abaixo.*
 
 PageKeep is a browser extension by Anderson Santos (asantos35@gmail.com). It saves the page in the
 tab you choose as a ZIP file that opens offline.
@@ -27,12 +27,17 @@ pages you save.
   the browser shows with a bar while the capture runs; it is attached only to that tab and only
   for the capture. Frames from other sites on the page (ads, embedded players, maps) cannot be
   read, so the debugger takes a picture of each, and the ZIP shows that picture in its place.
+- **Image readers** (one picture per page, such as a manga reader): the reader's other pages are
+  read from the same site, to save each page's picture. To learn whether a click on one half of the
+  picture goes back, one of those pages is also opened in a hidden frame of the tab, where the
+  site's own scripts run as when you visit it, each half is clicked, and the frame is removed.
 
 ## What goes over the network
 
 Only requests for the captured page's **own files** (images, styles, fonts, downloads it offers)
-that the tab had not already loaded, made by the tab itself to the servers that page already uses,
-as when you browse it. Nothing else is sent anywhere, and nothing is sent to the developer. The
+that the tab had not already loaded and, for an image reader, for its other pages (and whatever the
+one opened in a hidden frame asks for as any visit would), made by the tab itself to the servers
+that page already uses, as when you browse it. Nothing else is sent anywhere by the extension, and nothing is sent to the developer. The
 saved copy makes no request at all when you open it.
 
 ## What stays in your browser
@@ -72,7 +77,7 @@ Questions: asantos35@gmail.com.
 
 # PageKeep — Política de privacidade
 
-*Atualizada em 2026-09-30.*
+*Atualizada em 2026-12-14.*
 
 O PageKeep é uma extensão de navegador de Anderson Santos (asantos35@gmail.com). Ele salva a página
 da aba que você escolher num arquivo ZIP que abre offline.
@@ -99,12 +104,19 @@ você salva.
   navegador indica com uma barra enquanto a captura roda; ele fica conectado só a essa aba e só
   durante a captura. Quadros de outros sites na página (anúncios, players, mapas) não podem ser
   lidos, então o depurador tira uma imagem de cada um, e o ZIP mostra essa imagem no lugar dele.
+- **Leitores de imagens** (uma imagem por página, como um leitor de mangá): as outras páginas do
+  leitor são lidas do mesmo site, para salvar a imagem de cada uma. Para saber se um clique numa
+  metade da imagem volta, uma dessas páginas também é aberta num quadro escondido da aba, onde os
+  scripts do próprio site rodam como quando você a visita, cada metade é clicada e o quadro é
+  removido.
 
 ## O que passa pela rede
 
 Só os pedidos dos **arquivos da própria página capturada** (imagens, estilos, fontes, downloads
-que ela oferece) que a aba ainda não tinha carregado, feitos pela própria aba aos servidores que
-essa página já usa, como quando você a visita. Nada mais é enviado a lugar nenhum, e nada é enviado
+que ela oferece) que a aba ainda não tinha carregado e, num leitor de imagens, das outras páginas
+dele (e o que a aberta no quadro escondido pede, como em qualquer visita), feitos pela própria aba
+aos servidores que essa página já usa, como quando você a visita. Nada mais é enviado a lugar
+nenhum pela extensão, e nada é enviado
 ao desenvolvedor. A cópia salva não faz nenhuma requisição quando você a abre.
 
 ## O que fica no seu navegador

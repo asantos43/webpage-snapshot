@@ -933,6 +933,155 @@ export async function extractPage(editorTexts = {}, options = {}) {
     return { choices, left };
   }
 
+  // ---- Which way a reader reads ----------------------------------------------------------------
+  //
+  // Manga readers often run right to left: Next on the left, Previous on the right, and the Left
+  // arrow key goes on. It is read off what is on screen, never by pressing the site's keys: where
+  // Next (page n+1) stands beside Previous on the same row; with no such pair (a first page has no
+  // Previous), which way the arrows drawn on them point. "rtl" only when all that speaks agrees,
+  // else "ltr". dir="rtl" alone says nothing about a picture reader: a mirrored layout shows in
+  // where the controls end up, and in its mirrored glyphs.
+  const LEFT_ARROWS = '←⇐⟵⇦⬅◀◄◁⏪‹«❮≪⟨〈《<';
+  const RIGHT_ARROWS = '→⇒⟶⇨➡➔➜▶►▷⏩›»❯≫⟩〉》>';
+  const BIDI_MIRRORED = '‹›«»❮❯≪≫⟨⟩〈〉《》<>'; // drawn the other way round in right-to-left text
+  const ARROW_ICON = /(?:chevron|angle|arrow|caret)s?(?:[-_](?:double|circle|square|alt))*[-_](left|right)(?![a-z])/i;
+  const SAYS_WAY = /(?<![a-z])(?:next|prev|previous|pr[oó]xim[oa]|seguinte|siguiente|anterior)(?![a-z])|التالي|السابق|הבא|הקודם/i;
+
+  // The way the arrows drawn on a control point (characters, ::before / ::after text, icon class
+  // names): -1 left, 1 right, 0 none or both.
+  function arrowWay(control) {
+    const ways = new Set();
+    for (const node of [control, ...control.querySelectorAll('*')]) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      let flipped = 1; // turned over by CSS, as an icon of a mirrored site may be
+      for (let el = node; el; el = el.parentElement) {
+        const { transform, scale, rotate } = getComputedStyle(el);
+        if (transform.startsWith('matrix') && parseFloat(transform.slice(transform.indexOf('(') + 1)) < 0) flipped = -flipped;
+        if (parseFloat(scale) < 0) flipped = -flipped;
+        if (rotate === '180deg') flipped = -flipped;
+      }
+      const text = [...Array.from(node.childNodes, (child) => (child.nodeType === 3 ? child.data : '')),
+        // Only quoted strings: a url(...) picture as content has "<" and ">" of its own.
+        ...['::before', '::after'].map((pseudo) => /^"(.*)"/.exec(getComputedStyle(node, pseudo).content)?.[1] || '')].join('');
+      for (const char of text) {
+        let way = LEFT_ARROWS.includes(char) ? -1 : RIGHT_ARROWS.includes(char) ? 1 : 0;
+        if (style.direction === 'rtl' && BIDI_MIRRORED.includes(char)) way = -way;
+        if (way) ways.add(way * flipped);
+      }
+      const icon = ARROW_ICON.exec(node.getAttribute('class') || '');
+      if (icon) ways.add((icon[1].toLowerCase() === 'left' ? -1 : 1) * flipped);
+    }
+    return ways.size === 1 ? [...ways][0] : 0;
+  }
+
+  // `controls`: { el, step }, with step 1 for Next (page n+1) and -1 for Previous. 'rtl' or 'ltr'
+  // when they say so, '' when they do not (none drawn a telling way, or two that disagree).
+  function readingDirection(controls, picture) {
+    const shown = controls.filter(({ el }) => !el.contains(picture) && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    // Where Next stands beside Previous on the same row: -1 to its left, 1 to its right.
+    const sides = (list) => {
+      const found = new Set();
+      for (const next of list.filter((c) => c.step === 1)) {
+        for (const prev of list.filter((c) => c.step === -1)) {
+          const a = next.el.getBoundingClientRect();
+          const b = prev.el.getBoundingClientRect();
+          if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) <= Math.min(a.height, b.height) / 2) continue;
+          if (a.right <= b.left + 1) found.add(-1);
+          else if (b.right <= a.left + 1) found.add(1);
+        }
+      }
+      return found;
+    };
+    // Controls that say which way they go come first: page numbers and thumbnails may run left to
+    // right in a reader whose arrows do not.
+    const says = ({ el }) => SAYS_WAY.test([el.textContent, el.id, ...['class', 'rel', 'title', 'aria-label'].map((name) => el.getAttribute(name))].join(' ')) || arrowWay(el) !== 0;
+    let found = sides(shown.filter(says));
+    if (!found.size) found = sides(shown);
+    // No pair: the arrows drawn (Next pointing left, or Previous pointing right, is right to left).
+    if (!found.size) found = new Set(shown.map(({ el, step }) => arrowWay(el) * step).filter(Boolean));
+    if (found.size !== 1) return '';
+    return found.has(-1) ? 'rtl' : 'ltr';
+  }
+
+  // ---- Readers whose picture splits: one half on, the other back ----------------------------
+  //
+  // In many readers a click anywhere on the picture goes on; in some, one half goes back. A
+  // content script cannot read the page's click handlers, so each half is clicked and where it
+  // leads is noted. Only a middle page tells: one half must lead to page n+1 and the other to
+  // page n-1. The answer is 'ltr' (the right half goes on), 'rtl' (the left half does) or ''
+  // (anything else, or it could not be tried): the copy then keeps every click going on.
+  // A click on the picture as a mouse makes it, `across` (0 to 1) of its width.
+  const clickPicture = (picture, across) => {
+    const view = picture.ownerDocument.defaultView;
+    const box = picture.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, composed: true, detail: 1, view, clientX: box.left + box.width * across, clientY: box.top + Math.min(box.height, view.innerHeight) / 2 };
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) picture.dispatchEvent(new (type.startsWith('pointer') ? view.PointerEvent : view.MouseEvent)(type, at));
+  };
+  const halvesFrom = (right, left) => {
+    if (right === 1 && left === -1) return 'ltr';
+    return right === -1 && left === 1 ? 'rtl' : '';
+  };
+  // A link-based reader is never clicked on the user's page. A middle page of it is loaded in a
+  // hidden frame, a fresh one for each half. Its sandbox keeps it from navigating the user's
+  // page, opening a window or sending a form (no wall against the site's own scripts, which are of
+  // the same origin and run on that page already); every navigation the click starts there is cancelled, and only its
+  // address is noted. The frame is then removed. A site that refuses to be framed answers ''.
+  async function probeFramedHalves(template, page) {
+    const [head, tail] = template.split('{n}');
+    const pageIn = (url) => {
+      const n = url?.startsWith(head) && url.endsWith(tail) ? url.slice(head.length, url.length - tail.length) : '';
+      return /^\d+$/.test(n) ? Number(n) : null;
+    };
+    // How many pages on (1) or back (-1) a click on that side of the picture leads.
+    const leads = async (across) => {
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      // The same size as the page's window, for a reader that splits the window, not the picture.
+      frame.style.cssText = `position:fixed;left:0;top:0;width:${innerWidth}px;height:${innerHeight}px;border:0;margin:0;opacity:0;pointer-events:none;z-index:-2147483647`;
+      frame.src = template.replace('{n}', String(page));
+      try {
+        // A page still loading something after 10 s is tried as it is.
+        const loaded = new Promise((resolve) => {
+          frame.addEventListener('load', resolve, { once: true });
+          setTimeout(resolve, 10000);
+        });
+        document.body.append(frame);
+        await loaded;
+        const view = frame.contentWindow;
+        let picture = null;
+        for (let waited = 0; waited < 5000 && !picture; waited += 150) {
+          await sleep(150);
+          const img = largestPicture(view);
+          if (img?.complete && img.naturalWidth > 0) picture = img;
+        }
+        if (!picture) return null;
+        await sleep(500); // for its scripts to start listening
+        picture = largestPicture(view);
+        if (!picture || !view.navigation) return null;
+        let destination = '';
+        view.navigation.addEventListener('navigate', (event) => {
+          if (event.hashChange) return;
+          destination = destination || event.destination.url;
+          if (event.cancelable) event.preventDefault();
+        });
+        clickPicture(picture, across);
+        for (let waited = 0; waited < 2500 && !destination; waited += 100) await sleep(100);
+        const n = pageIn(destination);
+        return n === null ? null : n - page;
+      } catch {
+        return null; // refused to be framed, for instance
+      } finally {
+        frame.remove();
+      }
+    };
+    const right = await leads(0.75);
+    if (cancelled || Math.abs(right) !== 1) return '';
+    return halvesFrom(right, await leads(0.25));
+  }
+
   // ---- Image readers: one picture per page, and an arrow to the next page -------------------
   //
   // Manga and gallery readers show one picture per page (".../g/123/1/", ".../g/123/2/" or
@@ -944,7 +1093,8 @@ export async function extractPage(editorTexts = {}, options = {}) {
   // offscreen.js, which reads the other pages in the background and saves their pictures; the
   // copy then steps through them (lib/offline/sequence.js). Marks: data-snap-sequence on the main
   // picture, data-snap-seq-page="<n>" on every link to page n, data-snap-seq-current on the
-  // number of the counter.
+  // number of the counter. A reader that reads right to left is told apart (readingDirection),
+  // and one whose picture splits (probeFramedHalves).
   async function detectSequence() {
     const here = new URL(location.href);
     // The pattern a link follows when it is this address with one number changed: its template
@@ -1011,6 +1161,8 @@ export async function extractPage(editorTexts = {}, options = {}) {
       if (el.id) { selector = `#${CSS.escape(el.id)} img`; break; }
     }
     if (selector === 'img' && main.classList.length) selector = `img.${CSS.escape(main.classList[0])}`;
+    // Before the "Jump to page" window is opened below.
+    const shownDirection = readingDirection(sequence.filter((l) => Math.abs(l.page - current) === 1).map((l) => ({ el: l.a, step: l.page - current })), main);
     main.setAttribute('data-snap-sequence', '');
     for (const l of sequence) l.a.setAttribute('data-snap-seq-page', String(l.page));
     for (const c of counters) {
@@ -1042,7 +1194,13 @@ export async function extractPage(editorTexts = {}, options = {}) {
       });
       jump = await recordJumpWindow(jumper);
     }
-    return { template, current, total: total || 0, selector, bars: barSpecs, jump };
+    // Tried on a page with one before it and one after it.
+    const middle = current > 1 && (!total || current < total) ? current : 2;
+    const halves = !cancelled && (!total || total >= 3) ? await probeFramedHalves(template, middle) : '';
+    // The halves also tell which way it reads, when the controls do not; if they contradict the
+    // controls, the copy keeps to the controls and its picture does not split.
+    const direction = shownDirection || halves || 'ltr';
+    return { template, current, total: total || 0, selector, bars: barSpecs, jump, direction, pictureSides: halves === direction };
   }
 
   // Clicks the counter's button and records the window it opens (an element added with a field
@@ -1103,14 +1261,14 @@ export async function extractPage(editorTexts = {}, options = {}) {
   // main picture and such a list, and only if choosing in the list really changes the picture.
   // Marks: data-snap-sequence on the main picture, data-snap-seq-select on the list,
   // data-snap-seq-page / data-snap-seq-step on its Next and Previous controls.
-  const largestPicture = () => {
+  const largestPicture = (view = window) => {
     let main = null;
     let largest = 0;
-    for (const img of document.images) {
+    for (const img of view.document.images) {
       const box = img.getBoundingClientRect();
-      if (box.width * box.height > largest && getComputedStyle(img).visibility !== 'hidden') { largest = box.width * box.height; main = img; }
+      if (box.width * box.height > largest && view.getComputedStyle(img).visibility !== 'hidden') { largest = box.width * box.height; main = img; }
     }
-    return main && largest >= innerWidth * innerHeight * 0.2 && main.getBoundingClientRect().width >= 200 ? main : null;
+    return main && largest >= view.innerWidth * view.innerHeight * 0.2 && main.getBoundingClientRect().width >= 200 ? main : null;
   };
   async function pictureAfterTurning(before, timeoutMs = 8000) {
     for (let waited = 0; waited < timeoutMs; waited += 150) {
@@ -1187,6 +1345,7 @@ export async function extractPage(editorTexts = {}, options = {}) {
       list.dispatchEvent(new Event('change', { bubbles: true }));
       return pictureAfterTurning(before);
     };
+    const shownDirection = readingDirection(controls, largestPicture()); // before any page is turned
     const first = largestPicture().currentSrc;
     const pictures = new Array(count).fill(null);
     const states = new Array(count).fill(null);
@@ -1201,21 +1360,41 @@ export async function extractPage(editorTexts = {}, options = {}) {
     }
     pictures[probe] = probed;
     states[probe] = looks();
-    // What a click on the picture does (many readers turn the page): clicked once in its middle.
-    let pictureStep = 0;
-    {
-      const pic = largestPicture();
-      const box = pic.getBoundingClientRect();
-      const at = { bubbles: true, cancelable: true, clientX: box.left + box.width / 2, clientY: box.top + Math.min(box.height, innerHeight) / 2, view: window };
-      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) pic.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, at));
-      let after = await pictureAfterTurning(probed, 2000);
+    // What a click on the picture does (many readers turn the page): clicked once in its middle,
+    // then on each half. Should a click try to load another document, it is not let.
+    const stay = (event) => { if (!event.destination.sameDocument && event.cancelable) event.preventDefault(); };
+    window.navigation?.addEventListener('navigate', stay);
+    // Clicks the picture on page `from`; returns how many pages on or back that leads. The page
+    // it turned to is recorded now: choosing it in the list later changes nothing.
+    const turnedBy = async (across, from) => {
+      const before = largestPicture().currentSrc;
+      clickPicture(largestPicture(), across);
+      let after = await pictureAfterTurning(before, 2000);
       const landed = list.selectedIndex;
-      if (after || landed !== probe) pictureStep = Math.sign(landed - probe);
-      // The page the click turned to is recorded now: choosing it in the list later changes nothing.
-      if (landed !== probe && landed >= 0 && landed < count) {
-        if (!after) after = await pictureAfterTurning(probed);
+      if (landed !== from && landed >= 0 && landed < count) {
+        if (!after) after = await pictureAfterTurning(before);
         if (after) { pictures[landed] = after; states[landed] = looks(); }
       }
+      return after || landed !== from ? landed - from : 0;
+    };
+    let pictureStep = 0;
+    let halves = '';
+    try {
+      pictureStep = Math.sign(await turnedBy(0.5, probe));
+      const middle = startIndex > 0 && startIndex < count - 1 ? startIndex : 1;
+      // The reader on the middle page, for each half.
+      const onMiddle = async () => {
+        if (list.selectedIndex === middle) return true;
+        const src = await choose(middle, largestPicture().currentSrc);
+        if (src) { pictures[middle] = src; states[middle] = looks(); }
+        return !!src;
+      };
+      if (!cancelled && await onMiddle()) {
+        const right = await turnedBy(0.75, middle);
+        if (!cancelled && Math.abs(right) === 1 && await onMiddle()) halves = halvesFrom(right, await turnedBy(0.25, middle));
+      }
+    } finally {
+      window.navigation?.removeEventListener('navigate', stay);
     }
     let last = largestPicture()?.currentSrc || probed;
     for (let i = 0; i < count && !cancelled; i++) {
@@ -1236,7 +1415,8 @@ export async function extractPage(editorTexts = {}, options = {}) {
       el.setAttribute('data-snap-seq-control', String(i));
     });
     const modes = await recordViewModes(controls.map((c) => c.el), main);
-    return { mode: 'stepped', template: '', current: startIndex + 1, total: count, pictures, states, pictureStep, modes, selector: '' };
+    const direction = shownDirection || halves || 'ltr';
+    return { mode: 'stepped', template: '', current: startIndex + 1, total: count, pictures, states, pictureStep, modes, selector: '', direction, pictureSides: halves === direction };
   }
 
   // The reader's view modes ("Fit ↕", "Fit ↔"): the buttons of the bar its Next / Previous are in

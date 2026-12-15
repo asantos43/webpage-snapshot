@@ -14,6 +14,22 @@
 //     without links, the site's script loading each picture), captured on page 3: every picture
 //     recorded by turning the pages, the reader put back on page 3; offline, Next, Prev, the list
 //     and the arrow keys step through them, the list follows;
+//   - right to left: the reader turning its pages in place above has Next left of Prev, so in its
+//     copy the Left arrow goes on; the same reader with Prev left of Next stays left to right; a
+//     link-based right-to-left reader (Next left of Previous), a first page with only an arrow on
+//     Next, a mirrored Hebrew site (also with arrow characters the browser mirrors) and an Arabic
+//     site whose reader is kept left to right; unclear ones (no arrows, stacked controls, bars
+//     that disagree) stay left to right; offline, the arrow keys and the buttons of each;
+//   - a picture that only goes on (a link around it, or the site's click handler): no
+//     "pictureSides", and in the copy a click anywhere on it still goes on;
+//   - a picture that splits, one half on and the other back: in the in-place reader (both ways
+//     round), and in link-based readers whose own script turns the page (client-side routing or a
+//     new address, the picture in a link or not): "pictureSides" is written, the capture leaving
+//     the tab on its page, with the same history and no frame; in the copy the side clicked says
+//     which way (mirrored right to left), nothing before the first page or after the last, Enter on
+//     the link goes on, the buttons are not halved;
+//   - unclear ones (a half that does nothing, a site that refuses to be framed, halves that
+//     contradict the controls): no "pictureSides";
 //   - a single-page app that changed its address without reloading, with a relative stylesheet
 //     link written for the first address: the stylesheet is saved from where it was loaded.
 // Exit code 1 if any check fails.
@@ -120,6 +136,108 @@ document.getElementById('fullSpread').onclick = () => { spread = true; show(page
 document.getElementById('singlePage').onclick = () => { spread = false; show(page); };
 show(parseInt(location.hash.slice(1), 10) || 1);
 </script>`);
+// The same reader left to right: Prev stands before Next, and their arrows point outwards.
+const inPlaceLtr = inPlace.replace(/(<li id="next-li">.*?<\/li>) (<li id="prev-li">.*?<\/li>)/, '$2 $1').replaceAll('icon-chevron-right', 'icon-chevron-left');
+
+// The same reader with a click on the picture doing nothing.
+const inPlaceStill = inPlace.replace("document.getElementById('comicImages').onclick = () => show(page + 1);", '');
+
+// Link-based readers of four pages at /d/<name>/<n>/, the picture linking on, each with its own
+// controls, to tell which way they read. `controls(next, prev, n)` gets the two addresses (null
+// where there is no such page).
+const link = (href, label, extra = '') => (href ? `<a href="${href}" ${extra}>${label}</a>` : '');
+const row = (items, extra = '') => `<nav ${extra} style="display:flex;justify-content:center;gap:40px">${items.join('')}</nav>`;
+const readers = {
+  // Next left of Previous.
+  manga: { expect: 'rtl', start: 2, controls: (next, prev) => row([link(next, 'Next', 'id="go-next"'), link(prev, 'Prev', 'id="go-prev"')]) },
+  // A first page: only Next, its arrow pointing left.
+  arrow: { expect: 'rtl', controls: (next, prev) => row([link(next, '←', 'id="go-next"'), link(prev, '→', 'id="go-prev"')]) },
+  // A first page with only Next, its icon (by class name) pointing left.
+  icon: { expect: 'rtl', controls: (next, prev) => row([link(next, '<i class="fa fa-chevron-left">Next</i>', 'id="go-next"'), link(prev, 'Prev', 'id="go-prev"')]) },
+  // A mirrored Hebrew site: Previous comes first in the page, so Next is drawn on the left.
+  hebrew: { expect: 'rtl', start: 2, dir: 'rtl', lang: 'he', controls: (next, prev) => row([link(prev, 'הקודם', 'id="go-prev"'), link(next, 'הבא', 'id="go-next"')]) },
+  // The same, on its first page: "›" in right-to-left text is drawn as "‹".
+  mirrored: { expect: 'rtl', dir: 'rtl', lang: 'he', controls: (next, prev) => row([link(prev, '‹', 'id="go-prev"'), link(next, '›', 'id="go-next"')]) },
+  // An Arabic site that keeps its reader's bar left to right: Next on the right.
+  arabic: { expect: 'ltr', start: 2, dir: 'rtl', lang: 'ar', controls: (next, prev) => row([link(prev, 'السابق', 'id="go-prev"'), link(next, 'التالي', 'id="go-next"')], 'dir="ltr"') },
+  // Unclear: a right-to-left page whose only Next has no arrow.
+  plain: { expect: 'ltr', dir: 'rtl', lang: 'ar', controls: (next, prev) => row([link(next, 'التالي', 'id="go-next"'), link(prev, 'السابق', 'id="go-prev"')]) },
+  // Unclear: Next above Previous.
+  stacked: { expect: 'ltr', start: 2, controls: (next, prev) => `<p>${link(next, 'Next', 'id="go-next"')}</p><p>${link(prev, 'Prev', 'id="go-prev"')}</p>` },
+  // Unclear: the two bars disagree.
+  bars: { expect: 'ltr', start: 2, controls: (next, prev) => row([link(next, 'Next', 'id="go-next"'), link(prev, 'Prev', 'id="go-prev"')]) + row([link(prev, 'Prev'), link(next, 'Next')]) },
+  // The picture links nowhere: a counter says it is a reader, and a click on it turns no page.
+  unlinked: { expect: 'ltr', start: 2, unlinked: true, controls: (next, prev, n) => row([link(prev, 'Prev', 'id="go-prev"'), `<span>${n} of 4</span>`, link(next, 'Next', 'id="go-next"')]) },
+  // Page numbers run left to right, the arrows right to left: the arrows say which way it reads.
+  numbers: { expect: 'rtl', start: 2, controls: (next, prev, n) => row([link(next, '‹', 'id="go-next"'), link(prev, '1'), `<b>${n}</b>`, link(next, '3'), link(prev, '›', 'id="go-prev"')]) },
+};
+const directed = (name, n) => {
+  const { controls, dir = 'ltr', lang = 'en', unlinked = false } = readers[name];
+  const image = `<img src="/img/d/${n}.svg" alt="">`;
+  const next = n < 4 ? `/d/${name}/${n + 1}/` : null;
+  const prev = n > 1 ? `/d/${name}/${n - 1}/` : null;
+  return shell(`Directed ${name} ${n}`, `<section id="image-container">${next && !unlinked ? link(next, image) : image}</section>${controls(next, prev, n)}`)
+    .replace('<html>', `<html dir="${dir}" lang="${lang}">`);
+};
+// Readers of five pages at /s/<name>/<n>/ whose own script answers a click on the picture, as a
+// server-rendered app with a client-side router does: the picture sits in one link to the next
+// page, labelled neutrally. `click` is that script's handler; `left` says which half was clicked.
+const splitters = {
+  split: { sides: true, click: 'event.preventDefault(); go(left ? n - 1 : n + 1);' },
+  // Read right to left, with no control that says so: only its halves do.
+  splitRtl: { sides: true, rtl: true, start: 3, click: 'event.preventDefault(); go(left ? n + 1 : n - 1);' },
+  // No router: the left half sets the address; the right half is the link itself.
+  splitHref: { sides: true, click: 'if (left && n > 1) { event.preventDefault(); location.href = address(n - 1); }' },
+  // The picture in no link, a counter saying it is a reader.
+  bare: { sides: true, bare: true, click: 'const to = left ? n - 1 : n + 1; if (to >= 1 && to <= 5) location.href = address(to);' },
+  always: { sides: false, click: 'event.preventDefault(); go(n + 1);' },
+  // Unclear: the left half does not turn the page (it would open a menu).
+  menu: { sides: false, click: 'event.preventDefault(); if (!left) go(n + 1);' },
+  // Its left half goes back in the browser's history: in the frame that must not move the tab.
+  viaBack: { sides: false, click: 'event.preventDefault(); if (left) history.back(); else go(n + 1);' },
+  // Cannot be tried: it refuses to be shown in a frame.
+  framed: { sides: false, headers: { 'x-frame-options': 'DENY' }, click: 'event.preventDefault(); go(left ? n - 1 : n + 1);' },
+  // The controls say right to left, the halves left to right.
+  conflict: { sides: false, rtl: true, start: 2, controls: true, click: 'event.preventDefault(); go(left ? n - 1 : n + 1);' },
+};
+const splitter = (name, n) => {
+  const { click, bare = false, controls = false } = splitters[name];
+  const address = (k) => `/s/${name}/${k}/`;
+  const image = `<img src="/img/h/${n}.svg" alt="">`;
+  const next = n < 5 ? address(n + 1) : null;
+  const prev = n > 1 ? address(n - 1) : null;
+  const nav = bare ? row([link(prev, 'Prev'), link(next, 'Next')]) : controls ? row([link(next, 'Next'), link(prev, 'Prev')]) : '';
+  return shell(`Split ${name} ${n}`, `<p><span id="count">${n} of 5</span></p>
+<section id="image-container">${!bare && next ? `<a href="${next}" aria-label="Click to navigate">${image}</a>` : image}</section>${nav}
+<script>
+let n = ${n};
+const address = (k) => '/s/${name}/' + k + '/';
+const picture = document.querySelector('#image-container img');
+const anchor = picture.closest('a');
+const render = () => {
+  picture.src = '/img/h/' + n + '.svg';
+  anchor?.setAttribute('href', address(Math.min(5, n + 1)));
+  document.getElementById('count').textContent = n + ' of 5';
+};
+const go = (k) => { if (k < 1 || k > 5) return; n = k; history.pushState({}, '', address(k)); render(); };
+addEventListener('popstate', () => { n = Number(location.pathname.split('/')[3]); render(); });
+(anchor || picture).addEventListener('click', (event) => {
+  const box = picture.getBoundingClientRect();
+  const left = event.clientX < box.left + box.width / 2;
+  ${click}
+});
+</script>`);
+};
+// The reader turning its pages in place, its picture split: right to left as it is (its Next is
+// left of its Prev), and left to right.
+const splitting = (html, onwardOnLeft) => html.replace("document.getElementById('comicImages').onclick = () => show(page + 1);",
+  `document.getElementById('comicImages').onclick = (event) => {
+  const box = event.target.getBoundingClientRect();
+  show(page + (event.clientX < box.left + box.width / 2 ? ${onwardOnLeft ? 1 : -1} : ${onwardOnLeft ? -1 : 1}));
+};`);
+const inPlaceSplitRtl = splitting(inPlace, true);
+const inPlaceSplitLtr = splitting(inPlaceLtr, false);
+
 const asked = [];
 let throttled = false; // page 4 of the reader answers 429 the first time
 const spa = `<!doctype html><html><head><meta charset="utf-8"><title>App</title><link rel="stylesheet" href="assets/app.css"></head><body><h1 id="app-title">Item 3</h1><script>history.pushState(null, '', '/spa/item/3/');</script></body></html>`;
@@ -128,6 +246,13 @@ const server = http.createServer((req, res) => {
   let m;
   if (req.url === '/g/7/4/' && !throttled) { throttled = true; res.statusCode = 429; res.setHeader('retry-after', '1'); return res.end('slow down'); }
   if (req.url.split('?')[0] === '/reader/9.html') { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(inPlace); }
+  if (req.url === '/reader/7.html') { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(inPlaceStill); }
+  if (req.url === '/reader/6.html') { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(inPlaceSplitRtl); }
+  if (req.url === '/reader/5.html') { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(inPlaceSplitLtr); }
+  if ((m = req.url.match(/^\/s\/(\w+)\/([1-5])\/$/)) && splitters[m[1]]) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...splitters[m[1]].headers }); return res.end(splitter(m[1], Number(m[2]))); }
+  if (req.url === '/reader/8.html') { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(inPlaceLtr); }
+  if ((m = req.url.match(/^\/d\/(\w+)\/([1-4])\/$/)) && readers[m[1]]) { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(directed(m[1], Number(m[2]))); }
+  if ((m = req.url.match(/^\/img\/d\/([1-4])\.svg$/))) { res.setHeader('content-type', 'image/svg+xml'); return res.end(picture(`Page ${m[1]}`, COLOURS[m[1] - 1])); }
   if ((m = req.url.match(/^\/img\/h\/(\d)\.svg$/))) { res.setHeader('content-type', 'image/svg+xml'); return res.end(picture(`Page ${m[1]}`, COLOURS[(m[1] - 1) % 5])); }
   if (req.url === '/spa/') { res.setHeader('content-type', 'text/html; charset=utf-8'); return res.end(spa); }
   if (req.url === '/spa/assets/app.css') { res.setHeader('content-type', 'text/css'); return res.end('#app-title{color:rgb(200, 30, 90)}'); }
@@ -164,6 +289,10 @@ const check = (label, ok, detail = '') => {
   if (!ok) failed++;
 };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const clickHalf = async (page, selector, side) => {
+  const { width } = await page.locator(selector).boundingBox();
+  await page.click(selector, { position: { x: width * (side === 'left' ? 0.2 : 0.8), y: 50 } });
+};
 
 try {
   let [worker] = context.serviceWorkers();
@@ -173,9 +302,13 @@ try {
   const job = () => worker.evaluate(() => chrome.storage.session.get('job').then((r) => r.job || null));
 
   // Opens `url` in the tab, captures it through the popup (Snapshot, Download), unzips the copy.
+  const tabHistory = await context.newCDPSession(tab);
   const capture = async (url) => {
+    // One page to go back to, and no more (Chrome stops counting at 50).
+    await tabHistory.send('Page.resetNavigationHistory');
     await tab.goto(url);
     await tab.waitForTimeout(300);
+    const entries = await tab.evaluate(() => history.length);
     // The address now (an app may have changed it), without its #fragment: tabs.query ignores it.
     await popupTargets(context, tab.url().split('#')[0]);
     const popup = await openPopupWindow(context, worker, extensionId);
@@ -193,8 +326,11 @@ try {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-snap-'));
     unzipDirs.push(dir);
     execFileSync('unzip', ['-q', zip.filename, '-d', dir]);
-    return { job: j, dir };
+    return { job: j, dir, entries };
   };
+
+  // The JSON the copy's script replays.
+  const recordedIn = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'index.html'), 'utf8').match(/<script type="application\/json" id="snap-sequence">([\s\S]*?)<\/script>/)?.[1] || 'null');
 
   console.log('1. A reader with a counter and two bars, captured on its page 1');
   const { job: j, dir } = await capture(`${origin}/g/7/1/`);
@@ -205,6 +341,8 @@ try {
   check('every page of the reader was read, and every picture saved (the lazy one by its real address)', [2, 3, 4, 5].every((n) => asked.includes(`/g/7/${n}/`)) && [1, 2, 3, 4, 5].every((n) => asked.includes(`/img/7/${n}.svg`)), asked.filter((u) => u.startsWith('/g/') || u.startsWith('/img/7')).join(' '));
   check('nothing failed', j.failures.length === 0, JSON.stringify(j.failures));
   check('a page the site refused once with "too many requests" was asked again, and saved', asked.filter((u) => u === '/g/7/4/').length === 2, String(asked.filter((u) => u === '/g/7/4/').length));
+
+  check('it reads left to right, so no "direction" is written', recordedIn(dir) && !('direction' in recordedIn(dir)), JSON.stringify(Object.keys(recordedIn(dir))));
 
   const snap = await context.newPage();
   const online = [];
@@ -231,8 +369,8 @@ try {
   check('Next shows page 2, and its bar now has First and Previous', await at(2) && (await links()) === 'first previous next last', await links());
   await snap.click('#bottom-nav a.next');
   check('the bottom bar works too (page 3, the lazy-loaded picture)', await at(3), JSON.stringify(await showing()));
-  await snap.click('#image-container img');
-  check('a click on the picture goes on to page 4', await at(4), JSON.stringify(await showing()));
+  await clickHalf(snap, '#image-container img', 'left');
+  check('a click on the picture goes on to page 4, on its left half too: it only goes on, on the site', await at(4) && !('pictureSides' in recordedIn(dir)), JSON.stringify(await showing()));
   await snap.keyboard.press('ArrowLeft');
   check('the Left arrow key goes back to page 3', await at(3), JSON.stringify(await showing()));
   await snap.click('#top-nav a.previous');
@@ -264,7 +402,7 @@ try {
 
   console.log('2. A reader without a counter');
   const plainRun = await capture(`${origin}/r/2/`);
-  const store = JSON.parse(fs.readFileSync(path.join(plainRun.dir, 'index.html'), 'utf8').match(/<script type="application\/json" id="snap-sequence">([\s\S]*?)<\/script>/)?.[1] || 'null');
+  const store = recordedIn(plainRun.dir);
   check('it is recognised by its picture linking on, and ends where no page links further (3 pages)', store?.pictures?.length === 3 && store.pictures.every(Boolean) && store.start === 1, JSON.stringify(store));
   check('and no page past the end was asked for more than once', asked.filter((u) => u === '/r/4/').length <= 1);
 
@@ -289,6 +427,7 @@ try {
   check('and back in its view mode (Fit ↕); "Full Spread", which would build a picture, was never clicked', liveLook.fit === 'fitVertical' && liveLook.pictures === 1 && !(await tab.evaluate(() => document.querySelector('[data-snap-mode]'))), JSON.stringify(liveLook));
   check('the link to the gallery\'s other page, in the same bar, was never followed', !asked.includes('/g/info/'));
   check('every picture was recorded and saved (6 pages)', placeRun.job.notes.some((n) => n.text.key === 'note_sequence_other' && n.text.args[0] === '6') && placeRun.job.failures.length === 0, JSON.stringify([placeRun.job.notes, placeRun.job.failures]));
+  check('its Next stands left of its Prev: it is recorded as reading right to left', recordedIn(placeRun.dir)?.direction === 'rtl', recordedIn(placeRun.dir)?.direction);
   const place = await context.newPage();
   const placeOnline = [];
   place.on('request', (r) => { if (!/^(file|data|blob):/.test(r.url())) placeOnline.push(r.url()); });
@@ -303,8 +442,10 @@ try {
   const greyed = () => place.evaluate(() => [document.getElementById('prev-li').className, document.getElementById('next-li').className]);
   const arrow = () => place.$eval('#prev-icon', (i) => i.className);
   check('on page 3 neither Prev nor Next is greyed out, and Prev\'s arrow is white', JSON.stringify(await greyed()) === '["",""]' && await arrow() === 'icon-chevron-right icon-white', JSON.stringify([await greyed(), await arrow()]));
-  await place.click('#comicImages img');
-  check('a click on the picture goes on to page 4, as on the site', await placeAt(4), JSON.stringify(await placeShowing()));
+  await clickHalf(place, '#comicImages img', 'left');
+  await clickHalf(place, '#comicImages img', 'right');
+  check('a click on either half of the picture goes on, as on the site: no "pictureSides"', await placeAt(5) && !('pictureSides' in recordedIn(placeRun.dir)), JSON.stringify(await placeShowing()));
+  await place.click('#prevPanel');
   await place.click('#prevPanel');
   await place.click('#nextPanel');
   check('Next shows page 4, and the list follows', await placeAt(4), JSON.stringify(await placeShowing()));
@@ -318,8 +459,11 @@ try {
   await place.selectOption('#single-page-select', '2');
   check('on page 2 Prev\'s arrow is white again', await arrow() === 'icon-chevron-right icon-white', await arrow());
   await place.selectOption('#single-page-select', '6');
+  await place.keyboard.press('ArrowRight');
+  check('right to left: the Right arrow key goes back to page 5', await placeAt(5), JSON.stringify(await placeShowing()));
+  await place.keyboard.press('ArrowRight');
   await place.keyboard.press('ArrowLeft');
-  check('the Left arrow key goes back to page 5', await placeAt(5), JSON.stringify(await placeShowing()));
+  check('and the Left arrow key goes on, from page 4 to page 5', await placeAt(5), JSON.stringify(await placeShowing()));
   const look = () => place.evaluate(() => ({ fit: document.getElementById('comicImages').className, v: document.getElementById('fitv-li').className, h: document.getElementById('fith-li').className, width: Math.round(document.querySelector('#comicImages img').getBoundingClientRect().width) }));
   await place.click('#fitHorizontal');
   const wide = await look();
@@ -353,6 +497,143 @@ try {
   const copyThird = await copyPage();
   check('page 3 too, where the click on the picture had taken the reader during the capture', copyThird.picture === 3 && copyThird.list === 3, JSON.stringify(copyThird));
   await spreadCopy.close();
+
+  console.log('4c. The same reader left to right (Prev left of Next), captured on page 3');
+  const ltrRun = await capture(`${origin}/reader/8.html#3`);
+  check('no "direction" is written', recordedIn(ltrRun.dir)?.pictures?.length === 6 && !('direction' in recordedIn(ltrRun.dir)), JSON.stringify(recordedIn(ltrRun.dir)?.direction));
+  const ltr = await context.newPage();
+  await ltr.goto(`file://${path.join(ltrRun.dir, 'index.html')}`);
+  const ltrAt = async () => { await ltr.waitForTimeout(100); return Number(await ltr.$eval('#single-page-select', (el) => el.value)); };
+  await ltr.keyboard.press('ArrowRight');
+  const onward = await ltrAt();
+  await ltr.keyboard.press('ArrowLeft');
+  await ltr.keyboard.press('ArrowLeft');
+  const back = await ltrAt();
+  check('the Right arrow key goes on and the Left one back', onward === 4 && back === 2, `${onward} ${back}`);
+  await ltr.click('#nextPanel');
+  await ltr.click('#nextPanel');
+  await ltr.click('#prevPanel');
+  check('and so do Next and Prev', await ltrAt() === 3, String(await ltrAt()));
+  await clickHalf(ltr, '#comicImages img', 'right');
+  const clickedRight = await ltrAt();
+  await clickHalf(ltr, '#comicImages img', 'left');
+  const clickedLeft = await ltrAt();
+  check('a click on either half of the picture goes on: no "pictureSides"', clickedRight === 4 && clickedLeft === 5 && !('pictureSides' in recordedIn(ltrRun.dir)), `${clickedRight} ${clickedLeft}`);
+  await ltr.close();
+
+  console.log('4c2. The same reader where a click on the picture does nothing');
+  const stillRun = await capture(`${origin}/reader/7.html#3`);
+  const still = await context.newPage();
+  await still.goto(`file://${path.join(stillRun.dir, 'index.html')}`);
+  await clickHalf(still, '#comicImages img', 'right');
+  await clickHalf(still, '#comicImages img', 'left');
+  await still.waitForTimeout(100);
+  const stillOn = await still.$eval('#single-page-select', (el) => el.value);
+  check('nor does it in the copy, on either half', recordedIn(stillRun.dir)?.pictureStep === 0 && stillOn === '3', JSON.stringify([recordedIn(stillRun.dir)?.pictureStep, stillOn]));
+  await still.close();
+
+  console.log('4d. Which way link-based readers read');
+  for (const [name, { expect, start = 1, unlinked = false }] of Object.entries(readers)) {
+    const run = await capture(`${origin}/d/${name}/${start}/`);
+    const data = recordedIn(run.dir);
+    check(`"${name}" reads ${expect === 'rtl' ? 'right to left' : 'left to right'}`, data?.pictures?.length === 4 && data.pictures.every(Boolean) && data.direction === (expect === 'rtl' ? 'rtl' : undefined), JSON.stringify([data?.pictures?.length, data?.direction, run.job.failures]));
+    const copyPage = await context.newPage();
+    const requests = [];
+    copyPage.on('request', (r) => { if (!/^(file|data|blob):/.test(r.url())) requests.push(r.url()); });
+    await copyPage.goto(`file://${path.join(run.dir, 'index.html')}`);
+    const shownPage = async () => {
+      await copyPage.waitForTimeout(100);
+      const src = await copyPage.$eval('#image-container img', (i) => i.getAttribute('src'));
+      return Number(fs.readFileSync(path.join(run.dir, src), 'utf8').match(/Page (\d)/)?.[1]);
+    };
+    const [onwardKey, backKey] = expect === 'rtl' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowRight', 'ArrowLeft'];
+    const seen = [await shownPage()];
+    for (const key of [onwardKey, onwardKey, backKey]) { await copyPage.keyboard.press(key); seen.push(await shownPage()); }
+    check(`  ${onwardKey} goes on, ${backKey} back`, seen.join() === [start, start + 1, start + 2, start + 1].join(), seen.join(' '));
+    // The site's own controls, whichever side they are on: from page `start + 1`.
+    if (name === 'manga') {
+      await copyPage.click('#go-next');
+      const after = await shownPage();
+      await copyPage.click('#go-prev');
+      await copyPage.click('#go-prev');
+      check('  its Next and Prev buttons, on their mirrored sides, still go on and back', after === start + 2 && await shownPage() === start, `${after} ${await shownPage()}`);
+      await copyPage.keyboard.press(onwardKey);
+    }
+    // The picture, from page `start + 1`: these only go on, when they turn pages at all.
+    const n = await shownPage();
+    const clicked = [];
+    for (const half of ['left', 'right']) { await clickHalf(copyPage, '#image-container img', half); clicked.push(await shownPage()); }
+    const wanted = unlinked ? [n, n] : [Math.min(4, n + 1), Math.min(4, n + 2)];
+    check(unlinked ? '  a click on the picture still turns no page' : '  a click on either half of the picture goes on: no "pictureSides"', clicked.join() === wanted.join() && !('pictureSides' in data), clicked.join(' '));
+    check('  no network requests', requests.length === 0, requests.join(' '));
+    await copyPage.close();
+  }
+
+  console.log('4e. A reader that turns its pages in place, its picture split');
+  for (const [address, direction] of [['/reader/6.html', 'rtl'], ['/reader/5.html', undefined]]) {
+    const run = await capture(`${origin}${address}#3`);
+    const data = recordedIn(run.dir);
+    const live = await tab.evaluate(() => document.getElementById('single-page-select').value);
+    const way = direction ? 'right to left' : 'left to right';
+    check(`${way}: "pictureSides" is written, every page saved, the reader put back on page 3`, data?.pictureSides === true && data.direction === direction && data.pictures.length === 6 && data.pictures.every(Boolean) && run.job.failures.length === 0 && live === '3', JSON.stringify([data?.pictureSides, data?.direction, data?.pictures, live, run.job.failures]));
+    const view = await context.newPage();
+    await view.goto(`file://${path.join(run.dir, 'index.html')}`);
+    const viewPage = async () => { await view.waitForTimeout(100); return Number(await view.$eval('#single-page-select', (el) => el.value)); };
+    const [onwardHalf, backHalf] = direction ? ['left', 'right'] : ['right', 'left'];
+    const clicked = [];
+    for (const half of [onwardHalf, backHalf, backHalf, onwardHalf]) { await clickHalf(view, '#comicImages img', half); clicked.push(await viewPage()); }
+    check(`  a click on the ${onwardHalf} half goes on, on the ${backHalf} half back`, clicked.join() === '4,3,2,3', clicked.join(' '));
+    await view.selectOption('#single-page-select', '6');
+    await clickHalf(view, '#comicImages img', onwardHalf);
+    const last = await viewPage();
+    await view.selectOption('#single-page-select', '1');
+    await clickHalf(view, '#comicImages img', backHalf);
+    const first = await viewPage();
+    check('  nothing past the last page or before the first', last === 6 && first === 1, `${last} ${first}`);
+    await view.close();
+  }
+
+  console.log('4f. Link-based readers whose own script answers a click on the picture');
+  for (const [name, { sides, rtl = false, start = 1, bare = false }] of Object.entries(splitters)) {
+    const url = `${origin}/s/${name}/${start}/`;
+    const run = await capture(url);
+    const data = recordedIn(run.dir);
+    check(`"${name}": ${sides ? '"pictureSides" is written' : 'no "pictureSides"'}${rtl ? ', right to left' : ''}`, data?.pictures?.length === 5 && data.pictures.every(Boolean) && data.pictureSides === (sides || undefined) && data.direction === (rtl ? 'rtl' : undefined), JSON.stringify([data?.pictures?.length, data?.pictureSides, data?.direction, run.job.failures]));
+    const live = await tab.evaluate(() => ({ entries: history.length, frames: document.querySelectorAll('iframe').length, src: document.querySelector('#image-container img').getAttribute('src') }));
+    check('  the tab is left on its page, with the same history and no frame', tab.url() === url && run.entries === 2 && live.entries === run.entries && live.frames === 0 && live.src === `/img/h/${start}.svg`, JSON.stringify([tab.url(), run.entries, live]));
+    const view = await context.newPage();
+    const requests = [];
+    view.on('request', (r) => { if (!/^(file|data|blob):/.test(r.url())) requests.push(r.url()); });
+    await view.goto(`file://${path.join(run.dir, 'index.html')}`);
+    const viewPage = async () => {
+      await view.waitForTimeout(100);
+      const src = await view.$eval('#image-container img', (i) => i.getAttribute('src'));
+      return Number(fs.readFileSync(path.join(run.dir, src), 'utf8').match(/Page (\d)/)?.[1]);
+    };
+    const clickOn = async (half) => { await clickHalf(view, '#image-container img', half); return viewPage(); };
+    const [onwardHalf, backHalf] = rtl ? ['left', 'right'] : ['right', 'left'];
+    if (sides) {
+      const seen = [await clickOn(onwardHalf), await clickOn(onwardHalf), await clickOn(backHalf)];
+      check(`  a click on the ${onwardHalf} half goes on, on the ${backHalf} half back`, seen.join() === [start + 1, start + 2, start + 1].join(), seen.join(' '));
+      if (!bare) {
+        await view.focus('#image-container a');
+        await view.keyboard.press('Enter');
+        check('  Enter on the link around the picture, which has no side, goes on', await viewPage() === start + 2, String(await viewPage()));
+      }
+      for (let k = 0; k < 5; k++) await clickOn(backHalf);
+      const first = await viewPage();
+      for (let k = 0; k < 4; k++) await clickOn(onwardHalf);
+      const last = await viewPage();
+      check('  nothing before the first page or past the last', first === 1 && last === 5 && await clickOn(onwardHalf) === 5, `${first} ${last}`);
+      await view.keyboard.press(rtl ? 'ArrowRight' : 'ArrowLeft');
+      check('  and the arrow keys agree', await viewPage() === 4, String(await viewPage()));
+    } else {
+      const seen = [await clickOn(backHalf), await clickOn(onwardHalf)];
+      check('  a click on either half goes on, as before', seen.join() === [start + 1, start + 2].join(), seen.join(' '));
+    }
+    check('  no network requests, and no frame in the copy', requests.length === 0 && await view.$('iframe') === null, requests.join(' '));
+    await view.close();
+  }
 
   console.log('5. A single-page app that changed its address without reloading');
   const spaRun = await capture(`${origin}/spa/`);

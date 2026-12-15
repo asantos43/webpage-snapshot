@@ -133,7 +133,7 @@ npm run smoke      # carrega a extensão e abre as páginas dela
 npm run carousel   # captura uma página com carrossel, de ponta a ponta (fluxo do popup, .zip e .wsnp)
 npm run library    # a biblioteca offline: carrosséis, galeria, modais, menus, abas, divisores, links internos, arquivos
 npm run choices    # "Gravar o que cada escolha mostra": radio buttons e caixas de seleção
-npm run sequence   # leitores de imagens: por páginas, que trocam a imagem na própria página, 429, apps de página única
+npm run sequence   # leitores de imagens: por páginas, que trocam a imagem na própria página, da direita para a esquerda, 429, apps de página única
 npm run publish-script # o script de envio à Chrome Web Store, contra uma loja falsa
 npm run store-policy   # confere as regras da Chrome Web Store (docs/STORE-POLICY.md)
 npm run wsnp           # o validador de .wsnp e a proteção por senha (wsnp-format/FORMAT.md)
